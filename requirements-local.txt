@@ -1,0 +1,10 @@
+# ゲームを動かす PC（Windows）でだけ必要な追加パッケージ。
+#   pip install -r requirements.txt -r requirements-local.txt
+#
+# 画面認識（テンプレート照合）に使います。
+mss>=9.0.1
+opencv-python>=4.9
+
+# コントローラー入力でプレイしている場合のみ（設定の backend を "pad" にする）。
+# インストール時に ViGEmBus ドライバも入ります。
+# vgamepad>=0.1.0
