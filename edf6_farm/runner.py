@@ -54,6 +54,7 @@ class Config:
     max_minutes: float = 0.0  # 0 = unlimited
     guard_detect: str = ""    # only act while this detect is on screen
     keys: dict[str, str] = field(default_factory=dict)
+    vars: dict[str, float] = field(default_factory=dict)
     setup: list[dict] = field(default_factory=list)
     steps: list[dict] = field(default_factory=list)
     detect: dict[str, dict] = field(default_factory=dict)
@@ -208,6 +209,29 @@ class Runner:
             return self.cfg.keys[name]
         return value
 
+    def _num(self, step: dict, field_name: str, default: float) -> float:
+        """Read a number from a step, resolving "$name" against config.vars.
+
+        The calibration screen writes measured values (how far the mouse must
+        move for a 90 degree turn, how long to walk) into `vars`, so the same
+        number can drive every step that needs it.
+        """
+        value = step.get(field_name, default)
+        if isinstance(value, str) and value.startswith("$"):
+            name = value[1:]
+            if name not in self.cfg.vars:
+                raise ValueError(
+                    f"vars に {name!r} がありません (設定の vars: {', '.join(self.cfg.vars) or 'なし'})"
+                )
+            value = self.cfg.vars[name]
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field_name} は数値で書いてください: {value!r}") from None
+
+    def _int(self, step: dict, field_name: str, default: int) -> int:
+        return int(self._num(step, field_name, default))
+
     def _detect(self, name: str) -> Detect:
         if name not in self.detects:
             raise ValueError(f"detect {name!r} が設定にありません (detect: {list(self.detects)})")
@@ -241,9 +265,13 @@ class Runner:
         finally:
             up(target)
 
+    NUMERIC_FIELDS = ("seconds", "hold", "times", "interval", "dx", "dy",
+                      "duration", "delta", "x", "y", "value", "timeout")
+
     def preflight(self) -> None:
         """Validate the whole config before running: unknown verbs, key names
-        that cannot be sent, `$vars` with no entry in `keys`, missing detects.
+        that cannot be sent, `$name` references with no entry in `keys` / `vars`,
+        missing detects.
 
         Cheap, and it turns a typo that would otherwise surface halfway through
         a run - with keys already held down - into an error message up front.
@@ -278,6 +306,9 @@ class Runner:
                         raise ValueError(f"未知のパッドボタン: {button!r}")
                 elif do in ("wait_for", "wait_until_gone"):
                     self._detect(step.get("detect") or step.get("name"))
+                for field_name in self.NUMERIC_FIELDS:
+                    if field_name in step:
+                        self._num(step, field_name, 0)
             except Exception as exc:
                 raise ValueError(f"{where}: {exc}") from exc
             # recursed separately so the nested path is not prefixed twice
@@ -299,14 +330,14 @@ class Runner:
             self.log(f"{pad}- {note}")
 
         if do in ("wait", "sleep"):
-            seconds = self._jittered(float(step.get("seconds", 1.0)))
+            seconds = self._jittered(self._num(step, "seconds", 1.0))
             self._sleep(seconds)
 
         elif do in ("key", "tap"):
             key = self._key(step)
-            hold = self._jittered(float(step.get("hold", 0.06)))
-            times = int(step.get("times", 1))
-            interval = float(step.get("interval", 0.12))
+            hold = self._jittered(self._num(step, "hold", 0.06))
+            times = self._int(step, "times", 1)
+            interval = self._num(step, "interval", 0.12)
             for i in range(times):
                 self._hold(self.backend.key_down, self.backend.key_up, key, hold)
                 if i < times - 1:
@@ -319,9 +350,9 @@ class Runner:
 
         elif do in ("mouse", "click"):
             button = self._key(step, "button", "left")
-            hold = self._jittered(float(step.get("hold", 0.06)))
-            times = int(step.get("times", 1))
-            interval = float(step.get("interval", 0.1))
+            hold = self._jittered(self._num(step, "hold", 0.06))
+            times = self._int(step, "times", 1)
+            interval = self._num(step, "interval", 0.1)
             for i in range(times):
                 self._hold(self.backend.mouse_down, self.backend.mouse_up, button, hold)
                 if i < times - 1:
@@ -333,16 +364,16 @@ class Runner:
             self.backend.mouse_up(self._key(step, "button", "left"))
 
         elif do in ("move", "look"):
-            self.backend.move(int(step.get("dx", 0)), int(step.get("dy", 0)),
-                              float(step.get("duration", 0.2)))
+            self.backend.move(self._int(step, "dx", 0), self._int(step, "dy", 0),
+                              self._num(step, "duration", 0.2))
         elif do == "wheel":
-            self.backend.wheel(int(step.get("delta", 120)))
+            self.backend.wheel(self._int(step, "delta", 120))
 
         elif do == "button":
             button = self._key(step, "button")
-            hold = self._jittered(float(step.get("hold", 0.08)))
-            times = int(step.get("times", 1))
-            interval = float(step.get("interval", 0.12))
+            hold = self._jittered(self._num(step, "hold", 0.08))
+            times = self._int(step, "times", 1)
+            interval = self._num(step, "interval", 0.12)
             for i in range(times):
                 self._hold(self.backend.button_down, self.backend.button_up, button, hold)
                 if i < times - 1:
@@ -354,16 +385,16 @@ class Runner:
 
         elif do == "stick":
             which = step.get("which", "left")
-            self.backend.stick(which, float(step.get("x", 0)), float(step.get("y", 0)))
-            duration = float(step.get("duration", 0))
+            self.backend.stick(which, self._num(step, "x", 0), self._num(step, "y", 0))
+            duration = self._num(step, "duration", 0)
             if duration:
                 self._sleep(duration)
                 if step.get("release", True):
                     self.backend.stick(which, 0.0, 0.0)
         elif do == "trigger":
             which = step.get("which", "right")
-            self.backend.trigger(which, float(step.get("value", 1.0)))
-            duration = float(step.get("duration", 0))
+            self.backend.trigger(which, self._num(step, "value", 1.0))
+            duration = self._num(step, "duration", 0)
             if duration:
                 self._sleep(duration)
                 if step.get("release", True):
@@ -375,7 +406,7 @@ class Runner:
             self._wait_for(step, want=False)
 
         elif do == "repeat":
-            times = int(step.get("times", 1))
+            times = self._int(step, "times", 1)
             for i in range(times):
                 self._guard()
                 self.run_steps(step.get("steps", []), depth + 1)

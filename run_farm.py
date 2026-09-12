@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """コマンドラインからマクロを動かす（Streamlit を使わずに設定を確認したいとき用）。
 
-    python run_farm.py --config configs/edf6_armor_sweep.json --dry-run --loops 2
-    python run_farm.py --config configs/edf6_armor_sweep.json
+    python run_farm.py --config configs/edf6_ranger_sweep.json --dry-run --loops 2
+    python run_farm.py --config configs/edf6_ranger_sweep.json
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from edf6_farm import Config, Runner
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="EDF6 アーマー回収マクロ")
-    parser.add_argument("--config", default="configs/edf6_armor_sweep.json", help="設定 JSON のパス")
+    parser.add_argument("--config", default="configs/edf6_ranger_sweep.json", help="設定 JSON のパス")
     parser.add_argument("--dry-run", action="store_true", help="実際には入力を送らず、手順だけ表示する")
     parser.add_argument("--loops", type=int, default=None, help="周回数の上限 (0 で無制限)")
     parser.add_argument("--minutes", type=float, default=None, help="実行時間の上限（分, 0 で無制限）")

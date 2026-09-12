@@ -22,7 +22,12 @@ import streamlit as st
 from edf6_farm import Config, Runner
 from edf6_farm.backends import make_backend
 from edf6_farm.screen import PROJECT_ROOT, Detect, grab
-from edf6_farm.win_input import IS_WINDOWS, foreground_window_title, screen_size
+from edf6_farm.win_input import (
+    IS_WINDOWS,
+    foreground_window_title,
+    screen_size,
+    validate_key,
+)
 
 CONFIG_DIR = os.path.join(PROJECT_ROOT, "configs")
 TEMPLATE_DIR = os.path.join(PROJECT_ROOT, "templates")
@@ -41,6 +46,8 @@ def _state():
     ss.setdefault("stop_event", None)
     ss.setdefault("last_error", "")
     ss.setdefault("capture", None)
+    ss.setdefault("key_test", None)   # 調整タブ: 直前に試したキー (動作, キー)
+    ss.setdefault("turn_test", None)  # 調整タブ: 直前に送った回転量と回数
     return ss
 
 
@@ -78,6 +85,94 @@ def screen_ready() -> tuple[bool, str]:
 
 def config_files() -> list[str]:
     return sorted(glob.glob(os.path.join(CONFIG_DIR, "*.json")))
+
+
+# --- 設定ファイルの部分更新（調整タブ用） ---------------------------------------
+
+def update_config(path: str, section: str, key: str, value) -> None:
+    """設定ファイルの 1 項目だけを書き換える。
+
+    JSON をそのまま読み書きするので、notes や各ステップの note、手で入れた
+    コメント用の項目はそのまま残る。
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    data.setdefault(section, {})[key] = value
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+
+
+def config_value(path: str, section: str, key: str, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh).get(section, {}).get(key, default)
+    except Exception:
+        return default
+
+
+# --- 実機に 1 回だけ入力を送る（調整タブ用） -----------------------------------
+
+def game_focused(path: str) -> tuple[bool, str]:
+    """設定の window_title と今の最前面ウィンドウが一致しているか。"""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            title = str(json.load(fh).get("window_title", "") or "")
+    except Exception:
+        title = ""
+    current = foreground_window_title()
+    if not title:
+        return True, current
+    return title.lower() in current.lower(), current
+
+
+def countdown_then(seconds: float, label: str):
+    """カウントダウンを表示してから呼び出し側の処理に戻る。"""
+    placeholder = st.empty()
+    for remaining in range(int(seconds), 0, -1):
+        placeholder.info(f"{remaining} 秒後に{label}。**ゲーム画面に切り替えてください**")
+        time.sleep(1)
+    placeholder.empty()
+
+
+def send_test_key(path: str, key: str, hold: float = 1.0, delay: float = 3.0) -> str:
+    """キーを 1 回だけ押してみる。エラーがあればその文言を返す（空なら成功）。"""
+    try:
+        backend = make_backend("keyboard", lambda *_: None)
+        validate_key(key)
+    except Exception as exc:
+        return str(exc)
+
+    countdown_then(delay, f"「{key}」を {hold:.0f} 秒押します")
+    focused, current = game_focused(path)
+    if not focused:
+        return (f"ゲームが最前面にありません（今は `{current or '不明'}`）。"
+                "誤入力を防ぐため送信しませんでした。")
+    try:
+        backend.key_down(key)
+        time.sleep(hold)
+    except Exception as exc:
+        return str(exc)
+    finally:
+        backend.release_all()
+    return ""
+
+
+def send_test_turns(path: str, dx: int, times: int, delay: float = 3.0) -> str:
+    """視点を dx ずつ times 回まわす。エラーがあればその文言を返す。"""
+    backend = make_backend("keyboard", lambda *_: None)
+    countdown_then(delay, f"視点を {dx} ずつ {times} 回まわします")
+    focused, current = game_focused(path)
+    if not focused:
+        return (f"ゲームが最前面にありません（今は `{current or '不明'}`）。"
+                "誤入力を防ぐため送信しませんでした。")
+    try:
+        for _ in range(times):
+            backend.move(int(dx), 0, 0.4)
+            time.sleep(0.5)
+    except Exception as exc:
+        return str(exc)
+    return ""
 
 
 # --- macro thread ------------------------------------------------------------
@@ -150,7 +245,9 @@ if not IS_WINDOWS:
         "**dry-run** で手順の確認だけできます。実運用はゲームが動いている Windows PC で起動してください。"
     )
 
-run_tab, config_tab, detect_tab = st.tabs(["▶ 実行", "⚙ 設定", "🖥 画面認識セットアップ"])
+run_tab, calib_tab, config_tab, detect_tab = st.tabs(
+    ["▶ 実行", "🎯 調整", "⚙ 設定", "🖥 画面認識セットアップ"]
+)
 
 
 # --- tab: 実行 ---------------------------------------------------------------
@@ -212,6 +309,117 @@ with run_tab:
         st.rerun()
 
 
+# --- tab: 調整（キャリブレーション） --------------------------------------------
+
+ACTIONS = [
+    ("forward", "前進"),
+    ("back", "後退"),
+    ("left", "左に移動"),
+    ("right", "右に移動"),
+    ("roll", "ローリング（回避）"),
+    ("reload", "リロード"),
+]
+
+with calib_tab:
+    st.markdown(
+        "実際にキーを送ってみて、**あなたの EDF6 のキー配置と視点の回転量をこの場で確定**します。"
+        "EDF6 の初期キー配置は環境によって異なるため、ここで実機から決めるのが確実です。"
+        "あとでゲーム側の設定を変えたときも、同じ手順でやり直せます。"
+    )
+
+    calib_path = st.selectbox("書き込む設定ファイル", config_files(),
+                              format_func=os.path.basename, key="calib_path")
+    can_send = IS_WINDOWS and not is_running()
+    if not IS_WINDOWS:
+        st.info("この OS では実入力を送れないため、調整は Windows PC 上で行ってください。")
+    elif is_running():
+        st.info("マクロの実行中は調整できません。先に実行タブで停止してください。")
+
+    st.divider()
+    st.subheader("1. キー配置を確定する")
+
+    with open(calib_path, "r", encoding="utf-8") as fh:
+        keys_now = json.load(fh).get("keys", {})
+
+    st.caption("いまの設定: " + (" / ".join(f"{label}=`{keys_now.get(name, '未設定')}`"
+                                           for name, label in ACTIONS) or "なし"))
+
+    pick_col, key_col = st.columns([2, 1])
+    action = pick_col.selectbox("確かめる動作", ACTIONS, format_func=lambda a: a[1],
+                                key="calib_action")
+    trial_key = key_col.text_input("試すキー", value=keys_now.get(action[0], ""),
+                                   key=f"trial::{action[0]}")
+
+    if st.button(f"3 秒後に「{trial_key}」を 1 秒押す", type="primary",
+                 disabled=not can_send or not trial_key, use_container_width=True):
+        error = send_test_key(calib_path, trial_key.strip())
+        _state()["key_test"] = None if error else (action[0], action[1], trial_key.strip())
+        if error:
+            st.error(error)
+
+    pending = _state()["key_test"]
+    if pending:
+        name, label, key = pending
+        st.info(f"「{key}」を押しました。ゲーム内でキャラクターは **{label}** しましたか？")
+        yes_col, no_col = st.columns(2)
+        if yes_col.button("はい → このキーを保存", type="primary", use_container_width=True):
+            update_config(calib_path, "keys", name, key)
+            _state()["key_test"] = None
+            st.success(f"{label} = `{key}` を保存しました")
+            st.rerun()
+        if no_col.button("いいえ → 別のキーを試す", use_container_width=True):
+            _state()["key_test"] = None
+            st.rerun()
+
+    st.divider()
+    st.subheader("2. 視点の回転量を実測する")
+    st.markdown(
+        "マウス感度と解像度によって「視点を 90 度回すのに必要なマウス移動量」は変わります。"
+        "一定量ずつ回して**ちょうど 1 周するまでの回数**を数えれば、感度の数値を知らなくても確定できます。"
+    )
+
+    trial_col, times_col = st.columns(2)
+    trial_dx = trial_col.number_input("1 回あたりの移動量", 50, 20_000, 600, step=50)
+    trial_times = times_col.number_input("送る回数", 1, 64, 8)
+
+    if st.button(f"3 秒後に {trial_dx} ずつ {trial_times} 回まわす", type="primary",
+                 disabled=not can_send, use_container_width=True):
+        error = send_test_turns(calib_path, int(trial_dx), int(trial_times))
+        _state()["turn_test"] = None if error else int(trial_dx)
+        if error:
+            st.error(error)
+
+    if _state()["turn_test"]:
+        dx = _state()["turn_test"]
+        st.info(f"{dx} ずつ回しました。**ちょうど 1 周（360 度）するのに何回かかりましたか？**")
+        laps = st.number_input("1 周にかかった回数", 1.0, 200.0, float(trial_times), step=0.5)
+        turn90 = round(dx * laps / 4)
+        st.metric("90 度ぶんの移動量", turn90, help="1 回あたりの移動量 × 1 周の回数 ÷ 4")
+        if st.button("この値を vars.turn90 に保存", type="primary"):
+            update_config(calib_path, "vars", "turn90", turn90)
+            _state()["turn_test"] = None
+            st.success(f"turn90 = {turn90} を保存しました")
+            st.rerun()
+
+    st.divider()
+    st.subheader("3. 巡回の距離感")
+    st.caption("実際に走らせてみて、狭い／広すぎると感じたらここで直せます（保存すると次の周から反映）。")
+    with open(calib_path, "r", encoding="utf-8") as fh:
+        vars_now = json.load(fh).get("vars", {})
+    tune = {
+        "advance": ("1 辺を進む秒数", 0.5, 15.0, 0.5),
+        "roll_interval": ("ローリングの間隔（秒）", 0.2, 5.0, 0.1),
+        "strafe": ("左右に振る秒数", 0.1, 5.0, 0.1),
+    }
+    cols = st.columns(len(tune))
+    for col, (name, (label, low, high, step)) in zip(cols, tune.items()):
+        value = col.number_input(label, low, high, float(vars_now.get(name, low)), step=step,
+                                 key=f"tune::{name}")
+        if col.button("保存", key=f"save::{name}", use_container_width=True, disabled=is_running()):
+            update_config(calib_path, "vars", name, value)
+            st.success(f"{name} = {value}")
+
+
 # --- tab: 設定 ---------------------------------------------------------------
 
 with config_tab:
@@ -271,13 +479,10 @@ with detect_tab:
         if width:
             st.caption(f"画面サイズ: {width} x {height}")
 
-        cfg_for_region = None
-        try:
-            cfg_for_region = Config.load(os.path.join(CONFIG_DIR, "edf6_armor_sweep.json"))
-        except Exception:
-            pass
-        default = (cfg_for_region.detect.get("in_mission", {}).get("region")
-                   if cfg_for_region else None) or [24, 24, 360, 140]
+        target_path = st.selectbox("書き込む設定ファイル", config_files(),
+                                   format_func=os.path.basename, key="detect_path")
+        default = (config_value(target_path, "detect", "in_mission", {}) or {}).get(
+            "region") or [24, 24, 360, 140]
 
         c = st.columns(4)
         x = c[0].number_input("X", 0, 10_000, int(default[0]))
@@ -307,13 +512,23 @@ with detect_tab:
                      use_container_width=shot_region is None)
             if shot_region is not None:
                 name = st.text_input("保存するファイル名", "in_mission.png")
-                if st.button("templates/ に保存"):
+                threshold = st.slider("一致の閾値", 0.50, 0.99,
+                                      float((config_value(target_path, "detect", "in_mission", {})
+                                             or {}).get("threshold", 0.85)), step=0.01)
+                if st.button("templates/ に保存して設定に書き込む", type="primary",
+                             disabled=is_running()):
                     os.makedirs(TEMPLATE_DIR, exist_ok=True)
-                    out = os.path.join(TEMPLATE_DIR, name)
-                    cv2.imwrite(out, image)
+                    cv2.imwrite(os.path.join(TEMPLATE_DIR, name), image)
+                    # 解像度に依存する値なので、撮ったその場で設定に書き戻す
+                    update_config(target_path, "detect", "in_mission", {
+                        "region": list(shot_region),
+                        "template": f"templates/{name}",
+                        "threshold": round(threshold, 2),
+                    })
                     st.success(
-                        f"保存しました: templates/{name}\n\n"
-                        f"設定の `detect.in_mission` を `\"region\": {list(shot_region)}` に合わせてください。"
+                        f"templates/{name} に保存し、{os.path.basename(target_path)} の "
+                        f"`detect.in_mission` を region={list(shot_region)} / threshold={threshold:.2f} "
+                        "に更新しました。"
                     )
 
         st.divider()
