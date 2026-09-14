@@ -1,0 +1,73 @@
+{
+  "notes": [
+    "EDF6 レンジャー用・ミッション中のアーマー回収巡回。出撃と撤退は手動で行ってください。",
+    "オフライン(ひとりでプレイ)専用です。オンライン部屋では使わないでください。",
+    "keys と vars の値は仮置きです。アプリの「🎯 調整」タブで実機から確定させてください",
+    "（キーは実際に押して確認、turn90 は視点を回して実測し、ここに自動で書き込まれます）。",
+    "レンジャーは歩くよりローリングのほうが速く進むので、前進しながら roll を連打します。",
+    "詳しい手順は docs/EDF6_ARMOR.md を参照。"
+  ],
+
+  "window_title": "EARTH DEFENSE FORCE 6",
+  "backend": "keyboard",
+  "stop_key": "f12",
+  "pause_key": "f11",
+  "require_foreground": true,
+  "guard_detect": "in_mission",
+  "countdown": 5,
+  "jitter": 0.08,
+  "max_loops": 0,
+  "max_minutes": 0,
+
+  "keys": {
+    "forward": "w",
+    "back": "s",
+    "left": "a",
+    "right": "d",
+    "roll": "space",
+    "reload": "r"
+  },
+
+  "vars": {
+    "turn90": 900,
+    "advance": 2.5,
+    "roll_interval": 1.2,
+    "strafe": 0.8
+  },
+
+  "detect": {
+    "in_mission": {
+      "region": [24, 24, 360, 140],
+      "template": "templates/in_mission.png",
+      "threshold": 0.85
+    }
+  },
+
+  "setup": [
+    { "do": "log", "text": "レンジャーの回収巡回を開始します (F12 で停止 / F11 で一時停止)" }
+  ],
+
+  "steps": [
+    { "do": "repeat", "times": 4, "note": "四角形を描くように巡回して足元のアイテムを拾う", "steps": [
+      { "do": "keydown", "key": "$forward", "note": "前進しながらローリングで距離を稼ぐ" },
+      { "do": "key", "key": "$roll", "times": 2, "interval": "$roll_interval", "hold": 0.08 },
+      { "do": "wait", "seconds": "$advance" },
+      { "do": "keyup", "key": "$forward" },
+
+      { "do": "key", "key": "$left", "hold": "$strafe", "note": "左に振って取りこぼしを回収" },
+
+      { "do": "keydown", "key": "$forward" },
+      { "do": "key", "key": "$roll", "times": 2, "interval": "$roll_interval", "hold": 0.08 },
+      { "do": "wait", "seconds": "$advance" },
+      { "do": "keyup", "key": "$forward" },
+
+      { "do": "key", "key": "$right", "hold": "$strafe", "note": "右に振って取りこぼしを回収" },
+
+      { "do": "move", "dx": "$turn90", "dy": 0, "duration": 0.4, "note": "視点を90度回す (調整タブで実測した値)" },
+      { "do": "wait", "seconds": 0.3 }
+    ]},
+
+    { "do": "key", "key": "$reload", "hold": 0.1, "note": "巡回の区切りにリロード" },
+    { "do": "wait", "seconds": 0.8 }
+  ]
+}
